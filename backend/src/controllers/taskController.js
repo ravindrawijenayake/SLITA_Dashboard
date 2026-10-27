@@ -371,6 +371,504 @@ async function getPerformanceRecords(req, res) {
   }
 }
 
+// 7. Create Allocation (Supervisor / Top Mgmt allocates a task with timeslots)
+async function createAllocation(req, res) {
+  try {
+    const requester = req.user;
+    const { title, description, assignee_id, type, timeslots } = req.body;
+
+    if (!title || !assignee_id || !type) {
+      return res.status(400).json({ error: 'Title, assignee_id, and type are required.' });
+    }
+
+    const validTypes = ['Class', 'Project', 'Procurement', 'SpecialAssignment'];
+    if (!validTypes.includes(type)) {
+      return res.status(400).json({ error: `Invalid allocation type. Allowed: ${validTypes.join(', ')}` });
+    }
+
+    // Role-Based Hierarchy check:
+    const permitted = await isSubordinate(requester, assignee_id);
+    if (!permitted) {
+      return res.status(403).json({
+        error: 'Hierarchy rule violation: You can only allocate tasks to officers who are strictly your subordinates within your organizational reporting tree.'
+      });
+    }
+
+    const allocationId = `alloc-${uuidv4().substring(0, 8)}`;
+
+    await query(
+      `INSERT INTO allocations (id, allocator_id, assignee_id, type, status, title, description, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, 'Pending', $5, $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+      [allocationId, requester.id, assignee_id, type, title.trim(), description || '']
+    );
+
+    // Insert timeslots if provided
+    const insertedTimeslots = [];
+    if (Array.isArray(timeslots) && timeslots.length > 0) {
+      for (const slot of timeslots) {
+        if (slot.start_ts && slot.end_ts) {
+          const slotId = `slot-${uuidv4().substring(0, 8)}`;
+          await query(
+            `INSERT INTO allocation_timeslots (id, allocation_id, start_ts, end_ts)
+             VALUES ($1, $2, $3, $4)`,
+            [slotId, allocationId, slot.start_ts, slot.end_ts]
+          );
+          insertedTimeslots.push({ id: slotId, start_ts: slot.start_ts, end_ts: slot.end_ts });
+        }
+      }
+    }
+
+    // Create in-app notification for the assignee
+    const notifId = `notif-${uuidv4().substring(0, 8)}`;
+    await query(
+      `INSERT INTO notifications (id, user_id, allocation_id, title, message, is_read, created_at)
+       VALUES ($1, $2, $3, $4, $5, FALSE, CURRENT_TIMESTAMP)`,
+      [
+        notifId,
+        assignee_id,
+        allocationId,
+        `New ${type} Allocation: ${title}`,
+        `${requester.full_name} (${requester.designation}) has assigned you a new ${type} allocation: "${title}". Please review the timeslots and accept or submit an alternative.`
+      ]
+    );
+
+    await recordAudit(
+      requester.id,
+      'ALLOCATION_CREATE',
+      'ALLOCATION',
+      allocationId,
+      { title, assignee_id, type, timeslots_count: insertedTimeslots.length },
+      req.ip
+    );
+
+    return res.status(201).json({
+      message: 'Allocation created successfully and notification sent to assignee.',
+      allocation: {
+        id: allocationId,
+        allocator_id: requester.id,
+        assignee_id,
+        type,
+        status: 'Pending',
+        title,
+        description,
+        timeslots: insertedTimeslots
+      }
+    });
+  } catch (err) {
+    console.error('createAllocation error:', err);
+    return res.status(500).json({ error: 'Failed to create allocation: ' + err.message });
+  }
+}
+
+// 8. Respond to Allocation (Accept, Refuse with Reason and Alternatives, Complete, Alter)
+async function respondAllocation(req, res) {
+  try {
+    const requester = req.user;
+    const allocationId = req.params.allocationId || req.params.id;
+    const { action, reason, alternatives } = req.body;
+
+    if (!allocationId) {
+      return res.status(400).json({ error: 'Allocation ID is required.' });
+    }
+
+    const allocRes = await query(
+      `SELECT a.*, u_alloc.full_name as allocator_name, u_assign.full_name as assignee_name
+       FROM allocations a
+       JOIN users u_alloc ON a.allocator_id = u_alloc.id
+       JOIN users u_assign ON a.assignee_id = u_assign.id
+       WHERE a.id = $1`,
+      [allocationId]
+    );
+
+    if (allocRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Allocation not found.' });
+    }
+
+    const allocation = allocRes.rows[0];
+
+    const isAssignee = allocation.assignee_id === requester.id;
+    const isAllocator = allocation.allocator_id === requester.id;
+    const isTopMgmt = requester.role_name === 'SUPER_ADMIN' || requester.role_name === 'CHAIRMAN' || requester.rank_level >= 8;
+
+    if (!isAssignee && !isAllocator && !isTopMgmt) {
+      return res.status(403).json({ error: 'You are not authorized to respond to this allocation.' });
+    }
+
+    let newStatus = allocation.status;
+
+    if (action === 'accept') {
+      if (!isAssignee && !isTopMgmt) {
+        return res.status(403).json({ error: 'Only the assigned officer can accept the allocation.' });
+      }
+      newStatus = 'Accepted';
+
+      // Notify the allocator
+      const notifId = `notif-${uuidv4().substring(0, 8)}`;
+      await query(
+        `INSERT INTO notifications (id, user_id, allocation_id, title, message, is_read, created_at)
+         VALUES ($1, $2, $3, $4, $5, FALSE, CURRENT_TIMESTAMP)`,
+        [
+          notifId,
+          allocation.allocator_id,
+          allocationId,
+          `Allocation Accepted: ${allocation.title}`,
+          `${requester.full_name} accepted the ${allocation.type} allocation "${allocation.title}".`
+        ]
+      );
+    } else if (action === 'refuse') {
+      if (!isAssignee && !isTopMgmt) {
+        return res.status(403).json({ error: 'Only the assigned officer can refuse the allocation.' });
+      }
+      if (!reason || !reason.trim()) {
+        return res.status(400).json({ error: 'A valid refusal reason is mandatory when refusing an allocation.' });
+      }
+
+      newStatus = 'Refused';
+
+      // Save refusal reason
+      await query(
+        `INSERT INTO allocation_refusals (allocation_id, reason, created_at)
+         VALUES ($1, $2, CURRENT_TIMESTAMP)
+         ON CONFLICT (allocation_id) DO UPDATE SET reason = EXCLUDED.reason, created_at = CURRENT_TIMESTAMP`,
+        [allocationId, reason.trim()]
+      );
+
+      // Save alternative time slots (max 3)
+      if (Array.isArray(alternatives) && alternatives.length > 0) {
+        await query(`DELETE FROM allocation_alternatives WHERE allocation_id = $1`, [allocationId]);
+        const slotsToInsert = alternatives.slice(0, 3);
+        for (const alt of slotsToInsert) {
+          if (alt.start_ts && alt.end_ts) {
+            const altId = `alt-${uuidv4().substring(0, 8)}`;
+            await query(
+              `INSERT INTO allocation_alternatives (id, allocation_id, start_ts, end_ts, selected)
+               VALUES ($1, $2, $3, $4, FALSE)`,
+              [altId, allocationId, alt.start_ts, alt.end_ts]
+            );
+          }
+        }
+      }
+
+      // Notify allocator of refusal
+      const notifId = `notif-${uuidv4().substring(0, 8)}`;
+      const altCount = Array.isArray(alternatives) ? Math.min(alternatives.length, 3) : 0;
+      await query(
+        `INSERT INTO notifications (id, user_id, allocation_id, title, message, is_read, created_at)
+         VALUES ($1, $2, $3, $4, $5, FALSE, CURRENT_TIMESTAMP)`,
+        [
+          notifId,
+          allocation.allocator_id,
+          allocationId,
+          `Allocation Refused: ${allocation.title}`,
+          `${requester.full_name} refused the allocation. Reason: "${reason.trim()}". ${altCount > 0 ? `${altCount} alternative timeslot(s) were proposed for your review.` : ''}`
+        ]
+      );
+    } else if (action === 'alter') {
+      newStatus = 'Altered';
+      if (reason) {
+        await query(
+          `INSERT INTO allocation_refusals (allocation_id, reason, created_at)
+           VALUES ($1, $2, CURRENT_TIMESTAMP)
+           ON CONFLICT (allocation_id) DO UPDATE SET reason = EXCLUDED.reason, created_at = CURRENT_TIMESTAMP`,
+          [allocationId, reason.trim()]
+        );
+      }
+      if (Array.isArray(alternatives) && alternatives.length > 0) {
+        await query(`DELETE FROM allocation_alternatives WHERE allocation_id = $1`, [allocationId]);
+        for (const alt of alternatives.slice(0, 3)) {
+          if (alt.start_ts && alt.end_ts) {
+            const altId = `alt-${uuidv4().substring(0, 8)}`;
+            await query(
+              `INSERT INTO allocation_alternatives (id, allocation_id, start_ts, end_ts, selected)
+               VALUES ($1, $2, $3, $4, FALSE)`,
+              [altId, allocationId, alt.start_ts, alt.end_ts]
+            );
+          }
+        }
+      }
+    } else if (action === 'complete') {
+      newStatus = 'Completed';
+    } else {
+      return res.status(400).json({ error: 'Invalid action. Must be accept, refuse, alter, or complete.' });
+    }
+
+    await query(
+      `UPDATE allocations SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+      [newStatus, allocationId]
+    );
+
+    await recordAudit(
+      requester.id,
+      'ALLOCATION_RESPOND',
+      'ALLOCATION',
+      allocationId,
+      { action, new_status: newStatus, reason: reason || null },
+      req.ip
+    );
+
+    return res.json({
+      message: `Allocation status successfully updated to ${newStatus}.`,
+      status: newStatus
+    });
+  } catch (err) {
+    console.error('respondAllocation error:', err);
+    return res.status(500).json({ error: 'Failed to respond to allocation: ' + err.message });
+  }
+}
+
+// 9. List Allocations (Role-Based Visibility Matrix)
+async function listAllocations(req, res) {
+  try {
+    const requester = req.user;
+    const { status, type, scope } = req.query;
+
+    let sql = `
+      SELECT a.*,
+             u_alloc.full_name as allocator_name, u_alloc.designation as allocator_designation, u_alloc.email as allocator_email,
+             u_assign.full_name as assignee_name, u_assign.designation as assignee_designation, u_assign.email as assignee_email,
+             u_assign.rank_level as assignee_rank, d.name as department_name,
+             r.reason as refusal_reason, r.created_at as refused_at
+      FROM allocations a
+      JOIN users u_alloc ON a.allocator_id = u_alloc.id
+      JOIN users u_assign ON a.assignee_id = u_assign.id
+      LEFT JOIN departments d ON u_assign.department_id = d.id
+      LEFT JOIN allocation_refusals r ON a.id = r.allocation_id
+      WHERE 1=1
+    `;
+    const params = [];
+
+    const isTopMgmt = requester.role_name === 'SUPER_ADMIN' || requester.role_name === 'CHAIRMAN' || requester.rank_level >= 8;
+    const isSupervisor = requester.role_name === 'HEAD_OF_DEPT' || requester.role_name === 'EXECUTIVE_DIRECTOR' || requester.rank_level >= 6;
+
+    if (scope === 'my_allocations') {
+      params.push(requester.id);
+      sql += ` AND a.assignee_id = $${params.length}`;
+    } else if (scope === 'assigned_by_me') {
+      params.push(requester.id);
+      sql += ` AND a.allocator_id = $${params.length}`;
+    } else if (isTopMgmt) {
+      // Top management sees all institutional allocations
+    } else if (isSupervisor) {
+      params.push(requester.id);
+      const reqIdParam = params.length;
+      if (requester.department_id) {
+        params.push(requester.department_id);
+        const deptParam = params.length;
+        sql += ` AND (a.assignee_id = $${reqIdParam} OR a.allocator_id = $${reqIdParam} OR u_assign.reports_to_id = $${reqIdParam} OR (u_assign.department_id = $${deptParam} AND u_assign.rank_level < ${requester.rank_level}))`;
+      } else {
+        sql += ` AND (a.assignee_id = $${reqIdParam} OR a.allocator_id = $${reqIdParam} OR u_assign.reports_to_id = $${reqIdParam})`;
+      }
+    } else {
+      params.push(requester.id);
+      sql += ` AND a.assignee_id = $${params.length}`;
+    }
+
+    if (status) {
+      params.push(status);
+      sql += ` AND a.status = $${params.length}`;
+    }
+
+    if (type) {
+      params.push(type);
+      sql += ` AND a.type = $${params.length}`;
+    }
+
+    sql += ` ORDER BY a.created_at DESC`;
+
+    const allocRows = await query(sql, params);
+
+    if (allocRows.rows.length > 0) {
+      const allocIds = allocRows.rows.map(r => r.id);
+      const timeslotsRes = await query(
+        `SELECT * FROM allocation_timeslots WHERE allocation_id = ANY($1) ORDER BY start_ts ASC`,
+        [allocIds]
+      );
+      const altRes = await query(
+        `SELECT * FROM allocation_alternatives WHERE allocation_id = ANY($1) ORDER BY start_ts ASC`,
+        [allocIds]
+      );
+
+      const timeslotMap = {};
+      timeslotsRes.rows.forEach(ts => {
+        if (!timeslotMap[ts.allocation_id]) timeslotMap[ts.allocation_id] = [];
+        timeslotMap[ts.allocation_id].push(ts);
+      });
+
+      const altMap = {};
+      altRes.rows.forEach(alt => {
+        if (!altMap[alt.allocation_id]) altMap[alt.allocation_id] = [];
+        altMap[alt.allocation_id].push(alt);
+      });
+
+      const result = allocRows.rows.map(alloc => ({
+        ...alloc,
+        timeslots: timeslotMap[alloc.id] || [],
+        alternatives: altMap[alloc.id] || []
+      }));
+
+      return res.json(result);
+    }
+
+    return res.json([]);
+  } catch (err) {
+    console.error('listAllocations error:', err);
+    return res.status(500).json({ error: 'Failed to list allocations' });
+  }
+}
+
+// 10. Get Allocation KPI Metrics
+async function getAllocationKpis(req, res) {
+  try {
+    const requester = req.user;
+    const isTopMgmt = requester.role_name === 'SUPER_ADMIN' || requester.role_name === 'CHAIRMAN' || requester.rank_level >= 8;
+    const isSupervisor = requester.role_name === 'HEAD_OF_DEPT' || requester.role_name === 'EXECUTIVE_DIRECTOR' || requester.rank_level >= 6;
+
+    let filterSql = '';
+    const params = [];
+
+    if (isTopMgmt) {
+      // All institutional allocations
+    } else if (isSupervisor) {
+      params.push(requester.id);
+      const reqIdParam = params.length;
+      if (requester.department_id) {
+        params.push(requester.department_id);
+        const deptParam = params.length;
+        filterSql = `WHERE a.assignee_id = $${reqIdParam} OR a.allocator_id = $${reqIdParam} OR u.reports_to_id = $${reqIdParam} OR (u.department_id = $${deptParam} AND u.rank_level < ${requester.rank_level})`;
+      } else {
+        filterSql = `WHERE a.assignee_id = $${reqIdParam} OR a.allocator_id = $${reqIdParam} OR u.reports_to_id = $${reqIdParam}`;
+      }
+    } else {
+      params.push(requester.id);
+      filterSql = `WHERE a.assignee_id = $${params.length}`;
+    }
+
+    const countSql = `
+      SELECT
+        COUNT(*) as total,
+        COUNT(CASE WHEN a.status = 'Pending' THEN 1 END) as pending,
+        COUNT(CASE WHEN a.status = 'Accepted' THEN 1 END) as accepted,
+        COUNT(CASE WHEN a.status = 'Refused' THEN 1 END) as refused,
+        COUNT(CASE WHEN a.status = 'Altered' THEN 1 END) as altered,
+        COUNT(CASE WHEN a.status = 'Completed' THEN 1 END) as completed,
+        COUNT(CASE WHEN a.type = 'Class' THEN 1 END) as type_class,
+        COUNT(CASE WHEN a.type = 'Project' THEN 1 END) as type_project,
+        COUNT(CASE WHEN a.type = 'Procurement' THEN 1 END) as type_procurement,
+        COUNT(CASE WHEN a.type = 'SpecialAssignment' THEN 1 END) as type_special
+      FROM allocations a
+      JOIN users u ON a.assignee_id = u.id
+      ${filterSql}
+    `;
+
+    const result = await query(countSql, params);
+    const row = result.rows[0];
+
+    const total = parseInt(row.total || 0, 10);
+    const pending = parseInt(row.pending || 0, 10);
+    const accepted = parseInt(row.accepted || 0, 10);
+    const refused = parseInt(row.refused || 0, 10);
+    const altered = parseInt(row.altered || 0, 10);
+    const completed = parseInt(row.completed || 0, 10);
+
+    const responded = total - pending;
+    const acceptanceRate = responded > 0 ? Math.round(((accepted + completed) / responded) * 100) : 0;
+    const refusalRate = responded > 0 ? Math.round((refused / responded) * 100) : 0;
+    const completionRate = total > 0 ? Math.round((completed / total) * 100) : 0;
+
+    return res.json({
+      total,
+      pending,
+      accepted,
+      refused,
+      altered,
+      completed,
+      acceptance_rate: acceptanceRate,
+      refusal_rate: refusalRate,
+      completion_rate: completionRate,
+      by_type: {
+        Class: parseInt(row.type_class || 0, 10),
+        Project: parseInt(row.type_project || 0, 10),
+        Procurement: parseInt(row.type_procurement || 0, 10),
+        SpecialAssignment: parseInt(row.type_special || 0, 10)
+      }
+    });
+  } catch (err) {
+    console.error('getAllocationKpis error:', err);
+    return res.status(500).json({ error: 'Failed to calculate allocation KPIs' });
+  }
+}
+
+// 11. In-App Notifications
+async function getNotifications(req, res) {
+  try {
+    const requester = req.user;
+    const { is_read, limit } = req.query;
+
+    let sql = `
+      SELECT n.*, a.title as allocation_title, a.type as allocation_type, a.status as allocation_status
+      FROM notifications n
+      LEFT JOIN allocations a ON n.allocation_id = a.id
+      WHERE n.user_id = $1
+    `;
+    const params = [requester.id];
+
+    if (is_read !== undefined) {
+      params.push(is_read === 'true');
+      sql += ` AND n.is_read = $${params.length}`;
+    }
+
+    sql += ` ORDER BY n.created_at DESC LIMIT ${parseInt(limit || 30, 10)}`;
+
+    const notifs = await query(sql, params);
+
+    const unreadRes = await query(
+      `SELECT count(*) as unread_count FROM notifications WHERE user_id = $1 AND is_read = FALSE`,
+      [requester.id]
+    );
+
+    return res.json({
+      notifications: notifs.rows,
+      unread_count: parseInt(unreadRes.rows[0]?.unread_count || 0, 10)
+    });
+  } catch (err) {
+    console.error('getNotifications error:', err);
+    return res.status(500).json({ error: 'Failed to retrieve notifications' });
+  }
+}
+
+async function markNotificationRead(req, res) {
+  try {
+    const requester = req.user;
+    const { id } = req.params;
+
+    await query(
+      `UPDATE notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2`,
+      [id, requester.id]
+    );
+
+    return res.json({ message: 'Notification marked as read' });
+  } catch (err) {
+    console.error('markNotificationRead error:', err);
+    return res.status(500).json({ error: 'Failed to mark notification read' });
+  }
+}
+
+async function markAllNotificationsRead(req, res) {
+  try {
+    const requester = req.user;
+
+    await query(
+      `UPDATE notifications SET is_read = TRUE WHERE user_id = $1`,
+      [requester.id]
+    );
+
+    return res.json({ message: 'All notifications marked as read' });
+  } catch (err) {
+    console.error('markAllNotificationsRead error:', err);
+    return res.status(500).json({ error: 'Failed to mark notifications read' });
+  }
+}
+
 module.exports = {
   getAssignableSubordinates,
   getTasks,
@@ -378,5 +876,12 @@ module.exports = {
   updateTaskProgress,
   createPerformanceRecord,
   getPerformanceRecords,
-  isSubordinate
+  isSubordinate,
+  createAllocation,
+  respondAllocation,
+  listAllocations,
+  getAllocationKpis,
+  getNotifications,
+  markNotificationRead,
+  markAllNotificationsRead
 };

@@ -18,13 +18,22 @@ import {
   CheckCircle2,
   RefreshCw,
   Sliders,
-  ChevronRight
+  ChevronRight,
+  Plus,
+  X,
+  Check,
+  XCircle,
+  Tag,
+  Filter,
+  CalendarRange,
+  Clock3,
+  AlertTriangle
 } from 'lucide-react';
 
 export function TaskPerformance() {
   const { currentUser, isSuperAdmin, isChairman, isExecutiveDirector, isDeptHead } = useAuth();
 
-  const [activeTab, setActiveTab] = useState('my_tasks'); // 'my_tasks', 'subordinate_mgmt', 'logs'
+  const [activeTab, setActiveTab] = useState('allocations'); // 'allocations', 'my_tasks', 'subordinate_mgmt', 'logs'
   const [tasks, setTasks] = useState([]);
   const [subordinates, setSubordinates] = useState([]);
   const [performanceLogs, setPerformanceLogs] = useState([]);
@@ -32,6 +41,29 @@ export function TaskPerformance() {
   const [feedback, setFeedback] = useState(null);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+
+  // Allocations State & KPIs
+  const [allocations, setAllocations] = useState([]);
+  const [allocationKpis, setAllocationKpis] = useState(null);
+  const [allocScope, setAllocScope] = useState('all'); // 'all', 'my_allocations', 'assigned_by_me'
+  const [allocStatus, setAllocStatus] = useState('');
+  const [allocType, setAllocType] = useState('');
+  const [createAllocModalOpen, setCreateAllocModalOpen] = useState(false);
+  const [refuseModalOpen, setRefuseModalOpen] = useState(false);
+  const [selectedAlloc, setSelectedAlloc] = useState(null);
+
+  const [createAllocForm, setCreateAllocForm] = useState({
+    title: '',
+    description: '',
+    assignee_id: '',
+    type: 'Class',
+    timeslots: [{ start_ts: '', end_ts: '' }]
+  });
+
+  const [refuseForm, setRefuseForm] = useState({
+    reason: '',
+    alternatives: [{ start_ts: '', end_ts: '' }]
+  });
 
   // Modal: Update Progress / Mark Performance
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -59,12 +91,38 @@ export function TaskPerformance() {
 
   useEffect(() => {
     loadData();
-  }, [activeTab]);
+  }, [activeTab, allocScope, allocStatus, allocType]);
+
+  async function loadAllocations() {
+    try {
+      const params = new URLSearchParams();
+      if (allocScope) params.append('scope', allocScope);
+      if (allocStatus) params.append('status', allocStatus);
+      if (allocType) params.append('type', allocType);
+
+      const [allocRes, kpiRes, subRes] = await Promise.all([
+        api.get(`/tasks/allocations?${params.toString()}`),
+        api.get('/tasks/allocations/kpis'),
+        api.get('/tasks/assignable-subordinates')
+      ]);
+      setAllocations(allocRes.data || []);
+      setAllocationKpis(kpiRes.data || null);
+      setSubordinates(subRes.data || []);
+      if (subRes.data?.length > 0 && !createAllocForm.assignee_id) {
+        setCreateAllocForm(prev => ({ ...prev, assignee_id: subRes.data[0].id }));
+      }
+    } catch (err) {
+      console.error(err);
+      showFeedback('error', 'Failed to load task allocations: ' + err.message);
+    }
+  }
 
   async function loadData() {
     setLoading(true);
     try {
-      if (activeTab === 'my_tasks') {
+      if (activeTab === 'allocations') {
+        await loadAllocations();
+      } else if (activeTab === 'my_tasks') {
         const res = await api.get('/tasks?scope=my_tasks');
         setTasks(res.data);
       } else if (activeTab === 'subordinate_mgmt') {
@@ -85,6 +143,86 @@ export function TaskPerformance() {
       showFeedback('error', err.message);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleAcceptAllocation(alloc) {
+    try {
+      await api.patch(`/tasks/allocations/${alloc.id}/respond`, { action: 'accept' });
+      showFeedback('success', `Allocation "${alloc.title}" accepted.`);
+      await loadAllocations();
+    } catch (err) {
+      showFeedback('error', err.response?.data?.error || err.message);
+    }
+  }
+
+  function handleOpenRefuseModal(alloc) {
+    setSelectedAlloc(alloc);
+    setRefuseForm({
+      reason: '',
+      alternatives: [{ start_ts: '', end_ts: '' }]
+    });
+    setRefuseModalOpen(true);
+  }
+
+  async function handleSubmitRefusal(e) {
+    e.preventDefault();
+    if (!refuseForm.reason.trim()) {
+      showFeedback('error', 'A refusal reason is mandatory.');
+      return;
+    }
+    try {
+      const cleanAlts = refuseForm.alternatives.filter(a => a.start_ts && a.end_ts);
+      await api.patch(`/tasks/allocations/${selectedAlloc.id}/respond`, {
+        action: 'refuse',
+        reason: refuseForm.reason,
+        alternatives: cleanAlts
+      });
+      showFeedback('success', 'Allocation refused with reason recorded and alternative slots proposed.');
+      setRefuseModalOpen(false);
+      await loadAllocations();
+    } catch (err) {
+      showFeedback('error', err.response?.data?.error || err.message);
+    }
+  }
+
+  async function handleCompleteAllocation(alloc) {
+    try {
+      await api.patch(`/tasks/allocations/${alloc.id}/respond`, { action: 'complete' });
+      showFeedback('success', `Allocation "${alloc.title}" marked as Completed.`);
+      await loadAllocations();
+    } catch (err) {
+      showFeedback('error', err.response?.data?.error || err.message);
+    }
+  }
+
+  async function handleCreateAllocationSubmit(e) {
+    e.preventDefault();
+    if (!createAllocForm.title.trim() || !createAllocForm.assignee_id) {
+      showFeedback('error', 'Please fill in title and select an assignee.');
+      return;
+    }
+    const cleanSlots = createAllocForm.timeslots.filter(s => s.start_ts && s.end_ts);
+    try {
+      await api.post('/tasks/allocations', {
+        title: createAllocForm.title,
+        description: createAllocForm.description,
+        assignee_id: createAllocForm.assignee_id,
+        type: createAllocForm.type,
+        timeslots: cleanSlots
+      });
+      showFeedback('success', 'Task allocation dispatched and notification sent to assignee.');
+      setCreateAllocModalOpen(false);
+      setCreateAllocForm({
+        title: '',
+        description: '',
+        assignee_id: subordinates[0]?.id || '',
+        type: 'Class',
+        timeslots: [{ start_ts: '', end_ts: '' }]
+      });
+      await loadAllocations();
+    } catch (err) {
+      showFeedback('error', err.response?.data?.error || err.message);
     }
   }
 
@@ -206,7 +344,24 @@ export function TaskPerformance() {
 
       {/* Tab Navigation */}
       <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-        <div className="flex gap-2">
+        <div className="flex gap-2 flex-wrap">
+          <button
+            onClick={() => setActiveTab('allocations')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              activeTab === 'allocations'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <CalendarRange className="w-4 h-4 text-sky-400" />
+            <span>Task Allocations & Workflow (RBAC)</span>
+            {allocations.filter(a => a.status === 'Pending').length > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white font-bold text-[10px]">
+                {allocations.filter(a => a.status === 'Pending').length}
+              </span>
+            )}
+          </button>
+
           <button
             onClick={() => setActiveTab('my_tasks')}
             className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
@@ -425,7 +580,7 @@ export function TaskPerformance() {
             </div>
           </div>
         </div>
-      ) : (
+      ) : activeTab === 'logs' ? (
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-900">
@@ -473,9 +628,336 @@ export function TaskPerformance() {
             )}
           </div>
         </div>
-      )}
+      ) : activeTab === 'allocations' ? (
+        <div className="space-y-6">
+          {/* Allocation KPI Summary Cards */}
+          {allocationKpis && (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+                <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+                  <span>Total Allocations</span>
+                  <CalendarRange className="w-4 h-4 text-sky-600" />
+                </div>
+                <div className="text-2xl font-bold text-slate-900">{allocationKpis.total}</div>
+                <div className="flex items-center gap-1.5 mt-2 text-[10px]">
+                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
+                    {allocationKpis.pending} Pending
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 font-semibold">
+                    {allocationKpis.accepted} Accepted
+                  </span>
+                </div>
+              </div>
 
-      {/* Modal: Update Progress / Mark Performance */}
+              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+                <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+                  <span>Acceptance Rate</span>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                </div>
+                <div className="text-2xl font-bold text-slate-900">{allocationKpis.acceptance_rate}%</div>
+                <div className="w-full bg-slate-100 h-1.5 rounded-full mt-3 overflow-hidden">
+                  <div
+                    className="bg-emerald-500 h-1.5 rounded-full"
+                    style={{ width: `${Math.min(100, allocationKpis.acceptance_rate)}%` }}
+                  ></div>
+                </div>
+              </div>
+
+              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+                <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+                  <span>Refusal / Conflict Rate</span>
+                  <AlertTriangle className="w-4 h-4 text-rose-600" />
+                </div>
+                <div className="text-2xl font-bold text-rose-600">{allocationKpis.refusal_rate}%</div>
+                <div className="text-[11px] text-slate-400 mt-1">
+                  {allocationKpis.refused} refused • {allocationKpis.altered} altered
+                </div>
+              </div>
+
+              <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+                <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+                  <span>Completed Tasks</span>
+                  <Check className="w-4 h-4 text-indigo-600" />
+                </div>
+                <div className="text-2xl font-bold text-slate-900">{allocationKpis.completed}</div>
+                <div className="text-[11px] text-slate-500 mt-1">
+                  {allocationKpis.completion_rate}% institutional fulfillment
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Allocation Breakdown by Type */}
+          {allocationKpis?.by_type && (
+            <div className="flex items-center gap-2 flex-wrap text-xs bg-slate-100/70 p-2.5 rounded-xl border border-slate-200">
+              <span className="font-semibold text-slate-600 mr-2 flex items-center gap-1">
+                <Tag className="w-3.5 h-3.5" /> Allocations by Domain:
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-700 font-medium">
+                Teaching & Class: <strong>{allocationKpis.by_type.Class}</strong>
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-700 font-medium">
+                Project & Consultancies: <strong>{allocationKpis.by_type.Project}</strong>
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-700 font-medium">
+                Procurement & Testing: <strong>{allocationKpis.by_type.Procurement}</strong>
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-purple-50 border border-purple-200 text-purple-700 font-medium">
+                Special Assignments: <strong>{allocationKpis.by_type.SpecialAssignment}</strong>
+              </span>
+            </div>
+          )}
+
+          {/* Toolbar: Filters & Create Action */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-semibold text-slate-500 flex items-center gap-1">
+                <Filter className="w-3.5 h-3.5" /> Scope:
+              </span>
+              <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs font-semibold">
+                <button
+                  onClick={() => setAllocScope('all')}
+                  className={`px-3 py-1 rounded-md transition-all cursor-pointer ${
+                    allocScope === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All Visible
+                </button>
+                <button
+                  onClick={() => setAllocScope('my_allocations')}
+                  className={`px-3 py-1 rounded-md transition-all cursor-pointer ${
+                    allocScope === 'my_allocations' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Assigned to Me
+                </button>
+                <button
+                  onClick={() => setAllocScope('assigned_by_me')}
+                  className={`px-3 py-1 rounded-md transition-all cursor-pointer ${
+                    allocScope === 'assigned_by_me' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Assigned by Me
+                </button>
+              </div>
+
+              {/* Status Filter */}
+              <select
+                value={allocStatus}
+                onChange={(e) => setAllocStatus(e.target.value)}
+                className="px-2.5 py-1 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 font-medium outline-none cursor-pointer"
+              >
+                <option value="">All Statuses</option>
+                <option value="Pending">Pending</option>
+                <option value="Accepted">Accepted</option>
+                <option value="Refused">Refused</option>
+                <option value="Altered">Altered</option>
+                <option value="Completed">Completed</option>
+              </select>
+
+              {/* Type Filter */}
+              <select
+                value={allocType}
+                onChange={(e) => setAllocType(e.target.value)}
+                className="px-2.5 py-1 text-xs rounded-lg border border-slate-200 bg-white text-slate-700 font-medium outline-none cursor-pointer"
+              >
+                <option value="">All Types</option>
+                <option value="Class">Class</option>
+                <option value="Project">Project</option>
+                <option value="Procurement">Procurement</option>
+                <option value="SpecialAssignment">Special Assignment</option>
+              </select>
+            </div>
+
+            {canAssignSubordinates && (
+              <button
+                onClick={() => setCreateAllocModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow-xs transition-all cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Allocate Task / Timeslot</span>
+              </button>
+            )}
+          </div>
+
+          {/* Allocations Cards List */}
+          <div className="space-y-4">
+            {allocations.length === 0 ? (
+              <div className="p-12 text-center bg-white rounded-2xl border border-slate-200">
+                <CalendarRange className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                <h3 className="text-sm font-bold text-slate-800">No task allocations found</h3>
+                <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                  {allocScope === 'my_allocations'
+                    ? "You currently have no tasks allocated to your officer profile."
+                    : "No allocations match the selected criteria under your supervisory scope."}
+                </p>
+              </div>
+            ) : (
+              allocations.map((alloc) => {
+                const isAssignee = alloc.assignee_id === currentUser?.id;
+                const isAllocator = alloc.allocator_id === currentUser?.id;
+                const isSupervisorOrTop = isSuperAdmin || isChairman || currentUser?.rank_level >= 8 || isAllocator;
+
+                const typeColors = {
+                  Class: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+                  Project: 'bg-sky-50 text-sky-700 border-sky-200',
+                  Procurement: 'bg-amber-50 text-amber-700 border-amber-200',
+                  SpecialAssignment: 'bg-purple-50 text-purple-700 border-purple-200'
+                };
+
+                const statusColors = {
+                  Pending: 'bg-amber-100 text-amber-800 border-amber-300',
+                  Accepted: 'bg-blue-100 text-blue-800 border-blue-300',
+                  Refused: 'bg-rose-100 text-rose-800 border-rose-300',
+                  Altered: 'bg-purple-100 text-purple-800 border-purple-300',
+                  Completed: 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                };
+
+                return (
+                  <div
+                    key={alloc.id}
+                    className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs hover:border-slate-300 transition-all space-y-4"
+                  >
+                    {/* Top Row: Type, Status, and Creation Date */}
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${typeColors[alloc.type] || 'bg-slate-100 text-slate-700'}`}>
+                          {alloc.type}
+                        </span>
+                        <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${statusColors[alloc.status] || 'bg-slate-100 text-slate-700'}`}>
+                          {alloc.status}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-slate-400 font-mono">
+                        {new Date(alloc.created_at).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}
+                      </span>
+                    </div>
+
+                    {/* Title & Description */}
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">{alloc.title}</h3>
+                      {alloc.description && (
+                        <p className="text-xs text-slate-600 mt-1 leading-relaxed">{alloc.description}</p>
+                      )}
+                    </div>
+
+                    {/* Parties: Allocator & Assignee */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50/80 rounded-lg text-xs">
+                      <div>
+                        <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Allocated By Superior</span>
+                        <div className="font-semibold text-slate-900">{alloc.allocator_name}</div>
+                        <div className="text-[11px] text-slate-500">{alloc.allocator_designation}</div>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Assigned Officer</span>
+                        <div className="font-semibold text-slate-900">{alloc.assignee_name}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {alloc.assignee_designation} • Rank {alloc.assignee_rank} {alloc.department_name && `(${alloc.department_name})`}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Scheduled Timeslots */}
+                    {alloc.timeslots && alloc.timeslots.length > 0 && (
+                      <div className="space-y-1.5">
+                        <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
+                          <Clock3 className="w-3.5 h-3.5 text-slate-400" /> Scheduled Timeslots ({alloc.timeslots.length}):
+                        </span>
+                        <div className="flex flex-wrap gap-2">
+                          {alloc.timeslots.map((slot, idx) => (
+                            <div
+                              key={slot.id || idx}
+                              className="px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-slate-800 text-xs font-mono flex items-center gap-1.5"
+                            >
+                              <Calendar className="w-3 h-3 text-sky-600" />
+                              <span>
+                                {new Date(slot.start_ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                                {' — '}
+                                {new Date(slot.end_ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Refusal Reason & Alternatives Banner (if Refused or Altered) */}
+                    {(alloc.status === 'Refused' || alloc.status === 'Altered' || alloc.refusal_reason) && (
+                      <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs space-y-2">
+                        <div className="flex items-start gap-2">
+                          <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                          <div>
+                            <span className="font-bold text-rose-900">Refusal / Alteration Notice:</span>
+                            <p className="text-rose-800 mt-0.5">{alloc.refusal_reason || 'No detailed reason text recorded.'}</p>
+                          </div>
+                        </div>
+
+                        {alloc.alternatives && alloc.alternatives.length > 0 && (
+                          <div className="pt-2 border-t border-rose-200/70">
+                            <span className="text-[11px] font-bold text-rose-950 block mb-1">
+                              Proposed Alternative Timeslots ({alloc.alternatives.length}):
+                            </span>
+                            <div className="flex flex-wrap gap-2">
+                              {alloc.alternatives.map((alt, idx) => (
+                                <div
+                                  key={alt.id || idx}
+                                  className="px-2.5 py-1 rounded bg-white border border-rose-300 text-rose-900 text-[11px] font-mono flex items-center gap-1.5 shadow-2xs"
+                                >
+                                  <Clock className="w-3 h-3 text-rose-500" />
+                                  <span>
+                                    {new Date(alt.start_ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                                    {' — '}
+                                    {new Date(alt.end_ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Action Buttons */}
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 flex-wrap">
+                      {/* Assignee Actions for Pending Allocation */}
+                      {isAssignee && alloc.status === 'Pending' && (
+                        <>
+                          <button
+                            onClick={() => handleAcceptAllocation(alloc)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Accept Allocation</span>
+                          </button>
+
+                          <button
+                            onClick={() => handleOpenRefuseModal(alloc)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Refuse / Propose Alternatives</span>
+                          </button>
+                        </>
+                      )}
+
+                      {/* Supervisor / Allocator Complete Action */}
+                      {isSupervisorOrTop && alloc.status !== 'Completed' && (
+                        <button
+                          onClick={() => handleCompleteAllocation(alloc)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Mark Completed</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      ) : null}
       <Modal
         isOpen={updateModalOpen}
         onClose={() => setUpdateModalOpen(false)}
@@ -695,6 +1177,281 @@ export function TaskPerformance() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal: Create Role-Based Task Allocation */}
+      <Modal
+        isOpen={createAllocModalOpen}
+        onClose={() => setCreateAllocModalOpen(false)}
+        title="Create Role-Based Task Allocation & Timeslots"
+      >
+        <form onSubmit={handleCreateAllocationSubmit} className="space-y-4">
+          <div className="p-3 bg-sky-50 border border-sky-200 rounded-xl text-xs text-sky-800">
+            <span className="font-bold block mb-0.5">Hierarchical Role Delegation</span>
+            Assign official teaching, project, procurement, or special institutional assignments with scheduled calendar timeslots.
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Select Subordinate Assignee *
+            </label>
+            <select
+              required
+              value={createAllocForm.assignee_id}
+              onChange={(e) => setCreateAllocForm({ ...createAllocForm, assignee_id: e.target.value })}
+              className="block w-full px-3 py-2 text-xs rounded-lg border border-slate-300 text-slate-900 bg-white"
+            >
+              {subordinates.map((sub) => (
+                <option key={sub.id} value={sub.id}>
+                  {sub.full_name} — {sub.designation} ({sub.department_name || sub.wing_name} • Rank {sub.rank_level})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Allocation Type *
+              </label>
+              <select
+                value={createAllocForm.type}
+                onChange={(e) => setCreateAllocForm({ ...createAllocForm, type: e.target.value })}
+                className="block w-full px-3 py-2 text-xs rounded-lg border border-slate-300 text-slate-900 bg-white"
+              >
+                <option value="Class">Teaching / Class</option>
+                <option value="Project">Project / Industrial Consultancy</option>
+                <option value="Procurement">Procurement / Lab Standard</option>
+                <option value="SpecialAssignment">Special Apex Assignment</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Allocation Title *
+              </label>
+              <input
+                type="text"
+                required
+                value={createAllocForm.title}
+                onChange={(e) => setCreateAllocForm({ ...createAllocForm, title: e.target.value })}
+                placeholder="e.g. Conduct ISO Fabric Tensile Strength Practical"
+                className="block w-full px-3 py-2 text-xs rounded-lg border border-slate-300 text-slate-900 outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Detailed Scope & Deliverables
+            </label>
+            <textarea
+              rows={2}
+              value={createAllocForm.description}
+              onChange={(e) => setCreateAllocForm({ ...createAllocForm, description: e.target.value })}
+              placeholder="Outline specific objectives, batch details, standards, and expected documentation..."
+              className="block w-full px-3 py-2 text-xs rounded-lg border border-slate-300 text-slate-900 outline-none"
+            />
+          </div>
+
+          {/* Dynamic Timeslots Section */}
+          <div className="space-y-2 pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-bold text-slate-700">
+                Scheduled Timeslots
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  setCreateAllocForm({
+                    ...createAllocForm,
+                    timeslots: [...createAllocForm.timeslots, { start_ts: '', end_ts: '' }]
+                  })
+                }
+                className="text-xs text-sky-600 hover:text-sky-800 font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Timeslot
+              </button>
+            </div>
+
+            {createAllocForm.timeslots.map((slot, idx) => (
+              <div key={idx} className="flex items-center gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200">
+                <div className="flex-1">
+                  <label className="block text-[10px] text-slate-400 font-semibold mb-0.5">Start Date & Time</label>
+                  <input
+                    type="datetime-local"
+                    value={slot.start_ts}
+                    onChange={(e) => {
+                      const newSlots = [...createAllocForm.timeslots];
+                      newSlots[idx].start_ts = e.target.value;
+                      setCreateAllocForm({ ...createAllocForm, timeslots: newSlots });
+                    }}
+                    className="block w-full px-2 py-1 text-xs rounded border border-slate-300 text-slate-900 outline-none bg-white"
+                  />
+                </div>
+                <div className="flex-1">
+                  <label className="block text-[10px] text-slate-400 font-semibold mb-0.5">End Date & Time</label>
+                  <input
+                    type="datetime-local"
+                    value={slot.end_ts}
+                    onChange={(e) => {
+                      const newSlots = [...createAllocForm.timeslots];
+                      newSlots[idx].end_ts = e.target.value;
+                      setCreateAllocForm({ ...createAllocForm, timeslots: newSlots });
+                    }}
+                    className="block w-full px-2 py-1 text-xs rounded border border-slate-300 text-slate-900 outline-none bg-white"
+                  />
+                </div>
+                {createAllocForm.timeslots.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const newSlots = createAllocForm.timeslots.filter((_, i) => i !== idx);
+                      setCreateAllocForm({ ...createAllocForm, timeslots: newSlots });
+                    }}
+                    className="p-1 rounded text-rose-500 hover:bg-rose-50 cursor-pointer self-end mb-1"
+                    title="Remove slot"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setCreateAllocModalOpen(false)}
+              className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow-md cursor-pointer"
+            >
+              Dispatch Task Allocation
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Refusal Reason & Alternative Proposals */}
+      <Modal
+        isOpen={refuseModalOpen}
+        onClose={() => setRefuseModalOpen(false)}
+        title="Refuse Allocation & Propose Alternative Slots"
+      >
+        {selectedAlloc && (
+          <form onSubmit={handleSubmitRefusal} className="space-y-4">
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-900">
+              <span className="font-bold block mb-0.5">Formal Refusal Protocol</span>
+              SLITA regulations require a mandatory reason for refusing an assigned institutional task. You may also propose up to 3 alternative timeslots.
+            </div>
+
+            <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200 text-xs">
+              <span className="text-[10px] font-bold text-slate-400 uppercase">Target Allocation</span>
+              <h4 className="font-bold text-slate-900">{selectedAlloc.title}</h4>
+              <p className="text-[11px] text-slate-500">Allocated by: {selectedAlloc.allocator_name} ({selectedAlloc.allocator_designation})</p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Refusal Reason (Mandatory) *
+              </label>
+              <textarea
+                required
+                rows={3}
+                value={refuseForm.reason}
+                onChange={(e) => setRefuseForm({ ...refuseForm, reason: e.target.value })}
+                placeholder="State specific conflict reason, e.g., Timetable schedule collision with NVQ IV lecture, prior court/audit summons, laboratory equipment maintenance..."
+                className="block w-full px-3 py-2 text-xs rounded-lg border border-slate-300 text-slate-900 outline-none"
+              />
+            </div>
+
+            {/* Alternative Timeslots (Max 3) */}
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-bold text-slate-700">
+                  Propose Alternative Timeslots (Max 3)
+                </label>
+                {refuseForm.alternatives.length < 3 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRefuseForm({
+                        ...refuseForm,
+                        alternatives: [...refuseForm.alternatives, { start_ts: '', end_ts: '' }]
+                      })
+                    }
+                    className="text-xs text-sky-600 hover:text-sky-800 font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Alternative Slot
+                  </button>
+                )}
+              </div>
+
+              {refuseForm.alternatives.map((alt, idx) => (
+                <div key={idx} className="flex items-center gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200">
+                  <div className="flex-1">
+                    <label className="block text-[10px] text-slate-400 font-semibold mb-0.5">Proposed Start</label>
+                    <input
+                      type="datetime-local"
+                      value={alt.start_ts}
+                      onChange={(e) => {
+                        const newAlts = [...refuseForm.alternatives];
+                        newAlts[idx].start_ts = e.target.value;
+                        setRefuseForm({ ...refuseForm, alternatives: newAlts });
+                      }}
+                      className="block w-full px-2 py-1 text-xs rounded border border-slate-300 text-slate-900 outline-none bg-white"
+                    />
+                  </div>
+                  <div className="flex-1">
+                    <label className="block text-[10px] text-slate-400 font-semibold mb-0.5">Proposed End</label>
+                    <input
+                      type="datetime-local"
+                      value={alt.end_ts}
+                      onChange={(e) => {
+                        const newAlts = [...refuseForm.alternatives];
+                        newAlts[idx].end_ts = e.target.value;
+                        setRefuseForm({ ...refuseForm, alternatives: newAlts });
+                      }}
+                      className="block w-full px-2 py-1 text-xs rounded border border-slate-300 text-slate-900 outline-none bg-white"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const newAlts = refuseForm.alternatives.filter((_, i) => i !== idx);
+                      setRefuseForm({ ...refuseForm, alternatives: newAlts });
+                    }}
+                    className="p-1 rounded text-rose-500 hover:bg-rose-50 cursor-pointer self-end mb-1"
+                    title="Remove alternative"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setRefuseModalOpen(false)}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-slate-600 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-md cursor-pointer"
+              >
+                Submit Formal Refusal
+              </button>
+            </div>
+          </form>
+        )}
       </Modal>
     </div>
   );

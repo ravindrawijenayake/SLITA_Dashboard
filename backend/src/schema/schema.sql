@@ -17,8 +17,14 @@ CREATE TABLE IF NOT EXISTS roles (
   display_name VARCHAR(100) NOT NULL,
   description TEXT,
   permissions TEXT,
+  parent_role_id VARCHAR(36) REFERENCES roles(id) ON DELETE SET NULL,
+  level INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Add hierarchical fields to roles if table already existed
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS parent_role_id VARCHAR(36) REFERENCES roles(id) ON DELETE SET NULL;
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS level INTEGER NOT NULL DEFAULT 0;
 
 -- 3. Departments
 CREATE TABLE IF NOT EXISTS departments (
@@ -200,6 +206,71 @@ CREATE TABLE IF NOT EXISTS kpis (
   CONSTRAINT fk_kpi_assigner FOREIGN KEY (assigned_by_id) REFERENCES users(id) ON DELETE RESTRICT,
   CONSTRAINT fk_kpi_dept FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL
 );
+
+-- Allocation Types & Statuses (DO block ensures idempotency)
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'allocation_type') THEN
+        CREATE TYPE allocation_type AS ENUM ('Class', 'Project', 'Procurement', 'SpecialAssignment');
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'allocation_status') THEN
+        CREATE TYPE allocation_status AS ENUM ('Pending', 'Accepted', 'Refused', 'Altered', 'Completed');
+    END IF;
+END $$;
+
+-- Allocations (tasks)
+CREATE TABLE IF NOT EXISTS allocations (
+    id VARCHAR(36) PRIMARY KEY,
+    allocator_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    assignee_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    type allocation_type NOT NULL,
+    status allocation_status NOT NULL DEFAULT 'Pending',
+    title VARCHAR(255) NOT NULL,
+    description TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Timeslots for allocations
+CREATE TABLE IF NOT EXISTS allocation_timeslots (
+    id VARCHAR(36) PRIMARY KEY,
+    allocation_id VARCHAR(36) NOT NULL REFERENCES allocations(id) ON DELETE CASCADE,
+    start_ts TIMESTAMP WITH TIME ZONE NOT NULL,
+    end_ts TIMESTAMP WITH TIME ZONE NOT NULL
+);
+
+-- Refusal reasons (required when status = Refused)
+CREATE TABLE IF NOT EXISTS allocation_refusals (
+    allocation_id VARCHAR(36) PRIMARY KEY REFERENCES allocations(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Alternative time slots proposed by assignee (max 3 per allocation)
+CREATE TABLE IF NOT EXISTS allocation_alternatives (
+    id VARCHAR(36) PRIMARY KEY,
+    allocation_id VARCHAR(36) NOT NULL REFERENCES allocations(id) ON DELETE CASCADE,
+    start_ts TIMESTAMP WITH TIME ZONE NOT NULL,
+    end_ts TIMESTAMP WITH TIME ZONE NOT NULL,
+    selected BOOLEAN DEFAULT FALSE
+);
+
+-- Notifications table (in‑app)
+CREATE TABLE IF NOT EXISTS notifications (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    allocation_id VARCHAR(36) REFERENCES allocations(id) ON DELETE CASCADE,
+    title VARCHAR(255) NOT NULL,
+    message TEXT NOT NULL,
+    is_read BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Indexes for quick lookup
+CREATE INDEX IF NOT EXISTS idx_allocations_assignee ON allocations(assignee_id, status);
+CREATE INDEX IF NOT EXISTS idx_allocations_allocator ON allocations(allocator_id, status);
+CREATE INDEX IF NOT EXISTS idx_allocation_timeslots_alloc ON allocation_timeslots(allocation_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, is_read);
+
 
 -- 11. Courses / Training Programmes (SLITA's core business)
 CREATE TABLE IF NOT EXISTS courses (

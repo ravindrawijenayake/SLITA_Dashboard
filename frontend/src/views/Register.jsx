@@ -38,7 +38,8 @@ const DESIGNATION_PRESETS = [
   { title: 'Dean - Academic Wing', cadre: 'Executive Dean', rank: 8, wingCode: 'ACADEMIC', deptCode: 'FTAS' },
   { title: 'Head of The Department - Faculty of Textile And Apparel Studies', cadre: 'HM 1-1', rank: 7, wingCode: 'ACADEMIC', deptCode: 'FTAS' },
   { title: 'Registrar', cadre: 'Executive Registrar', rank: 7, wingCode: 'ACADEMIC', deptCode: 'FTAS' },
-  { title: 'Lecturer', cadre: 'Academic MM 1-1', rank: 5, wingCode: 'ACADEMIC', deptCode: 'FTAS' },
+  { title: 'Senior Lecturer', cadre: 'Academic MM 1-1', rank: 5, wingCode: 'ACADEMIC', deptCode: 'FTAS' },
+  { title: 'Lecturer', cadre: 'Academic MM 1-1', rank: 4, wingCode: 'ACADEMIC', deptCode: 'FTAS' },
   { title: 'Academic Consultant / Professor', cadre: 'Consultant MM 1-2', rank: 6, wingCode: 'ACADEMIC', deptCode: 'FTAS' },
 
   // Audit
@@ -165,8 +166,12 @@ export function Register() {
       <div className="sm:mx-auto sm:w-full sm:max-w-xl relative z-10 px-4">
         {/* Header */}
         <div className="text-center mb-6">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-gradient-to-tr from-sky-500 to-indigo-600 shadow-xl text-white font-black text-xl mb-2">
-            S
+          <div className="inline-flex items-center justify-center w-20 h-20 rounded-2xl bg-white p-1 shadow-2xl shadow-sky-500/30 mb-2">
+            <img
+              src="/slita-logo.png"
+              alt="SLITA Official Logo"
+              className="w-full h-full object-contain"
+            />
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-white">
             SLITA Personnel Registration
@@ -243,11 +248,10 @@ export function Register() {
                   value={formData.email}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                   placeholder="initials.surname@slita.ac.lk"
-                  className={`block w-full pl-9 pr-3 py-2 text-xs rounded-lg border transition-all outline-none ${
-                    formData.email && !isEmailValid
+                  className={`block w-full pl-9 pr-3 py-2 text-xs rounded-lg border transition-all outline-none ${formData.email && !isEmailValid
                       ? 'border-rose-300 focus:border-rose-500 bg-rose-50/20 text-rose-900'
                       : 'border-slate-300 focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 text-slate-900'
-                  }`}
+                    }`}
                 />
               </div>
               {formData.email && !isEmailValid && (

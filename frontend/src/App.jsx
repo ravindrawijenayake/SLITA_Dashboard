@@ -23,8 +23,12 @@ function MainLayout() {
     return (
       <div className="min-h-screen bg-slate-900 flex items-center justify-center text-white">
         <div className="text-center space-y-3">
-          <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center mx-auto text-xl font-black shadow-lg animate-pulse">
-            S
+          <div className="w-16 h-16 rounded-2xl bg-white p-1 flex items-center justify-center mx-auto shadow-xl shadow-sky-500/20 animate-pulse">
+            <img
+              src="/slita-logo.png"
+              alt="SLITA"
+              className="w-full h-full object-contain"
+            />
           </div>
           <h2 className="text-base font-bold tracking-tight">SLITA Information System</h2>
           <p className="text-xs text-slate-400">Loading institutional security context...</p>

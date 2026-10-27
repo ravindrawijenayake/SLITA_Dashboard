@@ -45,8 +45,12 @@ export function Login() {
       <div className="sm:mx-auto sm:w-full sm:max-w-md relative z-10">
         {/* Brand Header */}
         <div className="text-center space-y-2">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-tr from-sky-500 to-indigo-600 shadow-xl shadow-sky-500/20 text-white font-black text-2xl tracking-wider mb-2">
-            S
+          <div className="inline-flex items-center justify-center w-20 h-20 rounded-2xl bg-white p-1 shadow-2xl shadow-sky-500/30 mb-2">
+            <img
+              src="/slita-logo.png"
+              alt="SLITA Official Logo"
+              className="w-full h-full object-contain"
+            />
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-white">
             SLITA Information System

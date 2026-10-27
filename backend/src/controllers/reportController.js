@@ -6,7 +6,11 @@ const { recordAudit } = require('../middleware/auth');
 async function getOfficerReport(req, res) {
   try {
     const requester = req.user;
-    const { userId } = req.params;
+    let { userId } = req.params;
+
+    if (!userId || userId === 'undefined' || userId === 'null' || userId === 'me') {
+      userId = requester.id;
+    }
 
     const targetRes = await query(
       `SELECT u.id, u.employee_id, u.full_name, u.email, u.phone, u.designation,
@@ -29,7 +33,11 @@ async function getOfficerReport(req, res) {
     const targetUser = targetRes.rows[0];
 
     // Hierarchy Guardrail
-    if (requester.id !== targetUser.id) {
+    const isSelf = requester.id === targetUser.id;
+    const isApex = requester.role_name === 'SUPER_ADMIN' || requester.role_name === 'CHAIRMAN' || requester.rank_level >= 8;
+    const isSameDeptSuperior = requester.department_id && requester.department_id === targetUser.department_id && requester.rank_level > targetUser.rank_level;
+
+    if (!isSelf && !isApex && !isSameDeptSuperior) {
       const permitted = await isSubordinate(requester, targetUser.id);
       if (!permitted) {
         await recordAudit(
@@ -41,7 +49,7 @@ async function getOfficerReport(req, res) {
           req.ip
         );
         return res.status(403).json({
-          error: 'Hierarchy rule violation: Subordinates cannot generate or access progress reports of higher-ranking officers or personnel outside their authorized supervisory capacity.'
+          error: 'Hierarchy rule violation: Subordinates cannot access progress reports of higher-ranking officers or personnel outside their authorized supervisory capacity.'
         });
       }
     }
@@ -56,6 +64,18 @@ async function getOfficerReport(req, res) {
       [userId]
     );
 
+    // Allocations for this officer (Role-Based Task Allocations)
+    const allocRes = await query(
+      `SELECT a.*, allocator.full_name as allocator_name, allocator.designation as allocator_designation,
+              r.reason as refusal_reason
+       FROM allocations a
+       JOIN users allocator ON a.allocator_id = allocator.id
+       LEFT JOIN allocation_refusals r ON a.id = r.allocation_id
+       WHERE a.assignee_id = $1
+       ORDER BY a.created_at DESC`,
+      [userId]
+    );
+
     // Performance logs
     const perfRes = await query(
       `SELECT p.*, t.title as task_title, t.code as task_code
@@ -67,12 +87,19 @@ async function getOfficerReport(req, res) {
     );
 
     const tasks = tasksRes.rows;
+    const allocations = allocRes.rows;
     const logs = perfRes.rows;
 
     const totalTasks = tasks.length;
     const completedTasks = tasks.filter(t => t.status === 'COMPLETED').length;
     const inProgressTasks = tasks.filter(t => t.status === 'IN_PROGRESS').length;
     const pendingTasks = tasks.filter(t => t.status === 'PENDING').length;
+
+    const totalAllocations = allocations.length;
+    const acceptedAllocations = allocations.filter(a => a.status === 'Accepted').length;
+    const refusedAllocations = allocations.filter(a => a.status === 'Refused').length;
+    const completedAllocations = allocations.filter(a => a.status === 'Completed').length;
+
     const avgProgress = totalTasks > 0 ? (tasks.reduce((acc, t) => acc + (t.completion_percentage || 0), 0) / totalTasks).toFixed(1) : '100.0';
     const totalHoursLogged = logs.reduce((acc, l) => acc + parseFloat(l.hours_spent || 0), 0).toFixed(1);
 
@@ -101,10 +128,15 @@ async function getOfficerReport(req, res) {
         completed_tasks: completedTasks,
         in_progress_tasks: inProgressTasks,
         pending_tasks: pendingTasks,
+        total_allocations: totalAllocations,
+        accepted_allocations: acceptedAllocations,
+        refused_allocations: refusedAllocations,
+        completed_allocations: completedAllocations,
         average_progress_percentage: parseFloat(avgProgress),
         total_hours_logged: parseFloat(totalHoursLogged)
       },
       tasks,
+      allocations,
       performance_logs: logs
     });
   } catch (err) {
@@ -113,14 +145,33 @@ async function getOfficerReport(req, res) {
   }
 }
 
-// 2. Department Progress Report (HoD / Director / DG / Chairman)
+// 2. Department Progress Report (HoD / Director / DG / Chairman / Dept Members)
 async function getDepartmentReport(req, res) {
   try {
     const requester = req.user;
-    const { deptId } = req.params;
+    let { deptId } = req.params;
+
+    if (!deptId || deptId === 'undefined' || deptId === 'null') {
+      deptId = requester.department_id;
+    }
+
+    // If still null, try finding first department in user's wing or first department overall
+    if (!deptId) {
+      if (requester.wing_id) {
+        const wingDeptRes = await query(`SELECT id FROM departments WHERE wing_id = $1 LIMIT 1`, [requester.wing_id]);
+        if (wingDeptRes.rows.length > 0) deptId = wingDeptRes.rows[0].id;
+      }
+      if (!deptId) {
+        const firstDeptRes = await query(`SELECT id FROM departments LIMIT 1`);
+        if (firstDeptRes.rows.length > 0) deptId = firstDeptRes.rows[0].id;
+      }
+    }
 
     const deptRes = await query(
-      `SELECT d.*, w.name as wing_name, hod.full_name as hod_name, hod.designation as hod_designation, hod.email as hod_email
+      `SELECT d.*, w.name as wing_name,
+              COALESCE(hod.full_name, 'Senior Department Coordinator') as hod_name,
+              COALESCE(hod.designation, 'Head of Department / Officer-in-Charge') as hod_designation,
+              hod.email as hod_email
        FROM departments d
        LEFT JOIN wings w ON d.wing_id = w.id
        LEFT JOIN users hod ON d.head_of_department_id = hod.id
@@ -134,29 +185,33 @@ async function getDepartmentReport(req, res) {
 
     const dept = deptRes.rows[0];
 
-    // Hierarchy Guardrail
-    const isDGOrChair = requester.role_name === 'SUPER_ADMIN' || requester.role_name === 'CHAIRMAN' || requester.rank_level >= 9;
-    const isWingDirector = requester.role_name === 'EXECUTIVE_DIRECTOR' && requester.wing_id === dept.wing_id;
-    const isHoDOfDept = (requester.role_name === 'HEAD_OF_DEPT' || requester.rank_level >= 7) && requester.department_id === dept.id;
+    // Hierarchy Guardrail:
+    // - DG & Chairman & IT Admin can access any department
+    // - Wing Directors can access any department in their wing (or all if rank >= 8)
+    // - HoDs can access their department
+    // - Department officers/staff can access their own department report
+    const isDGOrChair = requester.role_name === 'SUPER_ADMIN' || requester.role_name === 'CHAIRMAN' || requester.rank_level >= 8;
+    const isWingDirector = (requester.role_name === 'EXECUTIVE_DIRECTOR' || requester.rank_level >= 8) && (requester.wing_id === dept.wing_id || requester.rank_level >= 8);
+    const isHoDOfDept = (requester.role_name === 'HEAD_OF_DEPT' || requester.rank_level >= 7) && (requester.department_id === dept.id || requester.rank_level >= 8);
+    const isDeptStaff = requester.department_id === dept.id;
 
-    if (!isDGOrChair && !isWingDirector && !isHoDOfDept) {
+    if (!isDGOrChair && !isWingDirector && !isHoDOfDept && !isDeptStaff) {
       return res.status(403).json({
-        error: 'Hierarchy rule violation: You are not authorized to generate reports for this department. Only the assigned HoD, Wing Director, or DG/Chairman may generate department-wide evaluations.'
+        error: 'Hierarchy rule violation: You are not authorized to generate reports for this department. Only the assigned HoD, Wing Director, DG/Chairman, or department members may generate evaluations for this department.'
       });
     }
 
-    // Get staff in department
+    // Get staff in department with both task and allocation counts
     const staffRes = await query(
       `SELECT u.id, u.employee_id, u.full_name, u.designation, u.salary_cadre, u.rank_level, u.email,
-              COUNT(DISTINCT t.id) as total_tasks,
-              COUNT(DISTINCT CASE WHEN t.status = 'COMPLETED' THEN t.id END) as completed_tasks,
-              COALESCE(AVG(t.completion_percentage), 0) as avg_task_completion,
-              COALESCE(SUM(p.hours_spent), 0) as total_hours
+              (SELECT COUNT(*) FROM tasks t WHERE t.assigned_to_id = u.id) +
+              (SELECT COUNT(*) FROM allocations a WHERE a.assignee_id = u.id) as total_tasks,
+              (SELECT COUNT(*) FROM tasks t WHERE t.assigned_to_id = u.id AND t.status = 'COMPLETED') +
+              (SELECT COUNT(*) FROM allocations a WHERE a.assignee_id = u.id AND a.status = 'Completed') as completed_tasks,
+              COALESCE((SELECT AVG(t.completion_percentage) FROM tasks t WHERE t.assigned_to_id = u.id), 0) as avg_task_completion,
+              COALESCE((SELECT SUM(p.hours_spent) FROM performance_records p WHERE p.user_id = u.id), 0) as total_hours
        FROM users u
-       LEFT JOIN tasks t ON t.assigned_to_id = u.id
-       LEFT JOIN performance_records p ON p.user_id = u.id
        WHERE u.department_id = $1 AND u.status = 'ACTIVE'
-       GROUP BY u.id
        ORDER BY u.rank_level DESC, u.full_name ASC`,
       [deptId]
     );
@@ -168,6 +223,19 @@ async function getDepartmentReport(req, res) {
        JOIN users assignee ON t.assigned_to_id = assignee.id
        WHERE t.department_id = $1
        ORDER BY t.created_at DESC`,
+      [deptId]
+    );
+
+    // Get department allocations
+    const allocsRes = await query(
+      `SELECT a.*,
+              u_assign.full_name as assignee_name, u_assign.designation as assignee_designation,
+              u_alloc.full_name as allocator_name, u_alloc.designation as allocator_designation
+       FROM allocations a
+       JOIN users u_assign ON a.assignee_id = u_assign.id
+       JOIN users u_alloc ON a.allocator_id = u_alloc.id
+       WHERE u_assign.department_id = $1
+       ORDER BY a.created_at DESC`,
       [deptId]
     );
 
@@ -191,12 +259,19 @@ async function getDepartmentReport(req, res) {
         rank_level: requester.rank_level
       },
       department: dept,
-      cadre_summary: staffRes.rows,
-      tasks: tasksRes.rows
+      cadre_summary: staffRes.rows.map(s => ({
+        ...s,
+        total_tasks: parseInt(s.total_tasks || 0, 10),
+        completed_tasks: parseInt(s.completed_tasks || 0, 10),
+        avg_task_completion: parseFloat(parseFloat(s.avg_task_completion || 0).toFixed(1)),
+        total_hours: parseFloat(parseFloat(s.total_hours || 0).toFixed(1))
+      })),
+      tasks: tasksRes.rows,
+      allocations: allocsRes.rows
     });
   } catch (err) {
     console.error('getDepartmentReport error:', err);
-    return res.status(500).json({ error: 'Failed to generate department report' });
+    return res.status(500).json({ error: 'Failed to generate department report: ' + err.message });
   }
 }
 

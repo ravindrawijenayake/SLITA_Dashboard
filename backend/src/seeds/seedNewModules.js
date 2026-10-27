@@ -389,8 +389,126 @@ async function seedNewModules() {
         );
       }
     }
+  // 5. Seed Initial Task Allocations & Notifications
+  try {
+    const allocCheck = await query('SELECT count(*) as count FROM allocations');
+    if (parseInt(allocCheck.rows[0]?.count || 0, 10) === 0) {
+      console.log('Seeding SLITA Task Allocations, Timeslots, and Notifications...');
+      const sampleAllocations = [
+        {
+          id: 'alloc-001',
+          allocator_id: 'usr-dean',
+          assignee_id: 'usr-lecturer',
+          type: 'Class',
+          status: 'Pending',
+          title: 'Specialized CAD Pattern Grading Module for Industry Batch',
+          description: 'Deliver 12-hour advanced Gerber Accumark grading practical sessions with automated marker scaling.',
+          timeslots: [
+            { start_ts: '2026-11-02T09:00:00Z', end_ts: '2026-11-02T13:00:00Z' },
+            { start_ts: '2026-11-04T09:00:00Z', end_ts: '2026-11-04T13:00:00Z' },
+            { start_ts: '2026-11-06T09:00:00Z', end_ts: '2026-11-06T13:00:00Z' }
+          ]
+        },
+        {
+          id: 'alloc-002',
+          allocator_id: 'usr-dtt',
+          assignee_id: 'usr-ct-textile',
+          type: 'Procurement',
+          status: 'Accepted',
+          title: 'Technical Specification Review for High-Speed Tensile Tester',
+          description: 'Prepare tender evaluation technical criterion, calibrate load-cell precision standards, and review ISO 13934 conformity.',
+          timeslots: [
+            { start_ts: '2026-11-03T10:00:00Z', end_ts: '2026-11-03T16:00:00Z' }
+          ]
+        },
+        {
+          id: 'alloc-003',
+          allocator_id: 'usr-dtt',
+          assignee_id: 'usr-ct-clothing',
+          type: 'Project',
+          status: 'Refused',
+          title: 'Factory Technical Diagnostic Audit: MAS Line Efficiency',
+          description: 'On-site technical audit of robotic sewing attachments and steam press boiler steam loss.',
+          refusal_reason: 'Prior commitment: Scheduled conducting NVQ Level 6 National Assessor Evaluation on these dates.',
+          timeslots: [
+            { start_ts: '2026-11-05T08:30:00Z', end_ts: '2026-11-05T17:00:00Z' }
+          ],
+          alternatives: [
+            { start_ts: '2026-11-09T08:30:00Z', end_ts: '2026-11-09T17:00:00Z' },
+            { start_ts: '2026-11-10T08:30:00Z', end_ts: '2026-11-10T17:00:00Z' }
+          ]
+        },
+        {
+          id: 'alloc-004',
+          allocator_id: 'usr-dg',
+          assignee_id: 'usr-engineer-it',
+          type: 'SpecialAssignment',
+          status: 'Completed',
+          title: 'Campus Fiber Network Switch Overhaul & Security Patching',
+          description: 'Deploy firmware updates across all 10 academic and testing lab switches; isolate public Wi-Fi VLAN.',
+          timeslots: [
+            { start_ts: '2026-10-20T18:00:00Z', end_ts: '2026-10-20T23:00:00Z' }
+          ]
+        }
+      ];
+
+      for (const a of sampleAllocations) {
+        await query(
+          `INSERT INTO allocations (id, allocator_id, assignee_id, type, status, title, description, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+           ON CONFLICT (id) DO NOTHING`,
+          [a.id, a.allocator_id, a.assignee_id, a.type, a.status, a.title, a.description]
+        );
+
+        if (a.timeslots) {
+          for (const ts of a.timeslots) {
+            const slotId = `slot-${Math.random().toString(36).substr(2, 9)}`;
+            await query(
+              `INSERT INTO allocation_timeslots (id, allocation_id, start_ts, end_ts)
+               VALUES ($1, $2, $3, $4)`,
+              [slotId, a.id, ts.start_ts, ts.end_ts]
+            );
+          }
+        }
+
+        if (a.refusal_reason) {
+          await query(
+            `INSERT INTO allocation_refusals (allocation_id, reason, created_at)
+             VALUES ($1, $2, CURRENT_TIMESTAMP)
+             ON CONFLICT (allocation_id) DO UPDATE SET reason = EXCLUDED.reason`,
+            [a.id, a.refusal_reason]
+          );
+        }
+
+        if (a.alternatives) {
+          for (const alt of a.alternatives) {
+            const altId = `alt-${Math.random().toString(36).substr(2, 9)}`;
+            await query(
+              `INSERT INTO allocation_alternatives (id, allocation_id, start_ts, end_ts, selected)
+               VALUES ($1, $2, $3, $4, FALSE)`,
+              [altId, a.id, alt.start_ts, alt.end_ts]
+            );
+          }
+        }
+
+        // Seed notification for assignee
+        const notifId = `notif-${Math.random().toString(36).substr(2, 9)}`;
+        await query(
+          `INSERT INTO notifications (id, user_id, allocation_id, title, message, is_read, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)`,
+          [
+            notifId,
+            a.assignee_id,
+            a.id,
+            `Allocation Update: ${a.title}`,
+            `Status: ${a.status}. Task: "${a.title}" (${a.type}).`,
+            a.status === 'Completed'
+          ]
+        );
+      }
+    }
   } catch (err) {
-    console.error('Error seeding course_timetables:', err.message);
+    console.error('Error seeding allocations & notifications:', err.message);
   }
 
   console.log('--- New Modules Seed & Sync Completed Successfully ---');
