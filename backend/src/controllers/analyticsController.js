@@ -193,9 +193,76 @@ async function getAuditLogs(req, res) {
   }
 }
 
+
+// --- Dashboard Summary (for Executive Overview charts) ---
+async function getDashboardSummary(req, res) {
+  try {
+    // 1. Task Status Distribution (For Pie Chart)
+    const statusResult = await query(`
+      SELECT status AS name, COUNT(*) AS value
+      FROM allocations
+      GROUP BY status
+    `);
+
+    // 2. Completed Tasks grouped by allocation type/title (For Bar Chart)
+    const deptResult = await query(`
+      SELECT type AS name, COUNT(*) AS completed
+      FROM allocations
+      WHERE status = 'Completed'
+      GROUP BY type
+      ORDER BY completed DESC
+      LIMIT 5
+    `);
+
+    res.json({ statusDistribution: statusResult.rows, departmentProgress: deptResult.rows });
+  } catch (error) {
+    console.error('Dashboard Analytics Error:', error);
+    res.status(500).json({ error: 'Failed to fetch analytics' });
+  }
+}
+
+// --- Strategic Alignment (BSC / Hoshin Kanri) ---
+async function getStrategicAlignment(req, res) {
+  try {
+    const result = await query(`
+      SELECT
+        bsc_category AS pillar,
+        COUNT(*) AS task_count,
+        COALESCE(SUM(estimated_hours), 0) AS total_hours
+      FROM allocations
+      WHERE status IN ('Accepted', 'Completed')
+        AND bsc_category IS NOT NULL
+      GROUP BY bsc_category
+      ORDER BY total_hours DESC
+    `);
+
+    // Ensure all 4 pillars are always present even with zero data
+    const defaultPillars = [
+      { pillar: 'Financial',           task_count: 0, total_hours: 0 },
+      { pillar: 'Customer & Student',  task_count: 0, total_hours: 0 },
+      { pillar: 'Internal Process',    task_count: 0, total_hours: 0 },
+      { pillar: 'Learning & Growth',   task_count: 0, total_hours: 0 }
+    ];
+
+    const formattedData = defaultPillars.map(dp => {
+      const found = result.rows.find(r => r.pillar === dp.pillar);
+      return found
+        ? { pillar: dp.pillar, task_count: parseInt(found.task_count), total_hours: parseFloat(found.total_hours) || 0 }
+        : dp;
+    });
+
+    res.json(formattedData);
+  } catch (error) {
+    console.error('Strategic Alignment Analytics Error:', error);
+    res.status(500).json({ error: 'Failed to fetch strategic alignment data' });
+  }
+}
+
 module.exports = {
   getExecutiveKpis,
   getResourceAllocationAnalytics,
   getDepartmentBreakdown,
-  getAuditLogs
+  getAuditLogs,
+  getDashboardSummary,
+  getStrategicAlignment,
 };

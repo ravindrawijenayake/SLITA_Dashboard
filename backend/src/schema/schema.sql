@@ -268,6 +268,10 @@ CREATE TABLE IF NOT EXISTS notifications (
 -- Indexes for quick lookup
 CREATE INDEX IF NOT EXISTS idx_allocations_assignee ON allocations(assignee_id, status);
 CREATE INDEX IF NOT EXISTS idx_allocations_allocator ON allocations(allocator_id, status);
+
+-- BSC / Strategic Alignment columns (added for Hoshin Kanri feature)
+ALTER TABLE allocations ADD COLUMN IF NOT EXISTS bsc_category VARCHAR(50) DEFAULT 'Internal Process';
+ALTER TABLE allocations ADD COLUMN IF NOT EXISTS estimated_hours NUMERIC(5,2) DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_allocation_timeslots_alloc ON allocation_timeslots(allocation_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, is_read);
 
