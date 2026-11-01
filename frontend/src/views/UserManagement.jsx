@@ -78,13 +78,13 @@ function LoadingRow({ cols = 6 }) {
 
 // ─── Tab Definitions ──────────────────────────────────────────────────────────
 const TABS = [
-  { id: 'staff',   label: 'Staff & Personnel', icon: Users,        desc: 'Employee profiles, designations, cadres & roles' },
+  { id: 'staff', label: 'Staff & Personnel', icon: Users, desc: 'Employee profiles, designations, cadres & roles' },
   { id: 'salary_codes', label: 'Salary Cadres & Codes', icon: Award, desc: 'Add / remove institutional salary codes & scales' },
   { id: 'cms_content', label: 'Front Page & CMS', icon: Eye, desc: 'Update front page banners, mottos & announcements' },
   { id: 'project', label: 'Institutional Projects', icon: FolderGit2, desc: 'Portfolio tracking, leads, budgets & timelines' },
-  { id: 'dept',    label: 'Departments',        icon: Building2,    desc: 'Institutional wings, depts, budgets & mandates' },
-  { id: 'section', label: 'Sections',           icon: FolderTree,   desc: 'Operational units within departments' },
-  { id: 'course',  label: 'Courses & Training', icon: GraduationCap, desc: 'Academic diplomas, short courses & revenue' },
+  { id: 'dept', label: 'Departments', icon: Building2, desc: 'Institutional wings, depts, budgets & mandates' },
+  { id: 'section', label: 'Sections', icon: FolderTree, desc: 'Operational units within departments' },
+  { id: 'course', label: 'Courses & Training', icon: GraduationCap, desc: 'Academic diplomas, short courses & revenue' },
 ];
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -143,11 +143,10 @@ export function UserManagement({ initialTab = 'staff' }) {
                 <ShieldCheck className="w-3 h-3 text-sky-400" /> SLITA Institutional Administration
               </span>
               <span
-                className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold tracking-wider uppercase border ${
-                  isSuperAdmin
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold tracking-wider uppercase border ${isSuperAdmin
                     ? 'bg-amber-500/20 text-amber-300 border-amber-400/40'
                     : 'bg-slate-700 text-slate-300 border-slate-600'
-                }`}
+                  }`}
               >
                 {isSuperAdmin ? 'Super Admin Mode (Full CRUD)' : 'Staff Directory Mode (Read-Only)'}
               </span>
@@ -200,11 +199,10 @@ export function UserManagement({ initialTab = 'staff' }) {
       {/* ── Feedback Notification Toast ── */}
       {feedback && (
         <div
-          className={`p-4 rounded-xl text-xs flex items-center justify-between gap-3 border shadow-sm animate-in fade-in duration-200 ${
-            feedback.type === 'success'
+          className={`p-4 rounded-xl text-xs flex items-center justify-between gap-3 border shadow-sm animate-in fade-in duration-200 ${feedback.type === 'success'
               ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
               : 'bg-rose-50 text-rose-900 border-rose-300'
-          }`}
+            }`}
         >
           <div className="flex items-center gap-2">
             {feedback.type === 'success' ? (
@@ -231,11 +229,10 @@ export function UserManagement({ initialTab = 'staff' }) {
               <button
                 key={t.id}
                 onClick={() => setTab(t.id)}
-                className={`flex items-center gap-2 px-5 py-4 text-xs font-bold whitespace-nowrap transition-all border-b-2 cursor-pointer ${
-                  active
+                className={`flex items-center gap-2 px-5 py-4 text-xs font-bold whitespace-nowrap transition-all border-b-2 cursor-pointer ${active
                     ? 'border-sky-600 text-sky-700 bg-white shadow-xs'
                     : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-100/60'
-                }`}
+                  }`}
               >
                 <Icon className={`w-4 h-4 ${active ? 'text-sky-600' : 'text-slate-400'}`} />
                 <div className="text-left">
@@ -251,13 +248,13 @@ export function UserManagement({ initialTab = 'staff' }) {
 
         {/* Tab Panes */}
         <div className="p-6">
-          {tab === 'staff'   && <StaffTab   showFeedback={showFeedback} isSuperAdmin={isSuperAdmin} onRefreshCount={fetchSummaryCounts} />}
+          {tab === 'staff' && <StaffTab showFeedback={showFeedback} isSuperAdmin={isSuperAdmin} onRefreshCount={fetchSummaryCounts} />}
           {tab === 'salary_codes' && isSuperAdmin && <SalaryCodesTab showFeedback={showFeedback} isSuperAdmin={isSuperAdmin} />}
-          {tab === 'cms_content'  && isSuperAdmin && <CmsContentTab  showFeedback={showFeedback} isSuperAdmin={isSuperAdmin} />}
+          {tab === 'cms_content' && isSuperAdmin && <CmsContentTab showFeedback={showFeedback} isSuperAdmin={isSuperAdmin} />}
           {tab === 'project' && isSuperAdmin && <ProjectTab showFeedback={showFeedback} onRefreshCount={fetchSummaryCounts} />}
-          {tab === 'dept'    && isSuperAdmin && <DeptTab    showFeedback={showFeedback} onRefreshCount={fetchSummaryCounts} />}
+          {tab === 'dept' && isSuperAdmin && <DeptTab showFeedback={showFeedback} onRefreshCount={fetchSummaryCounts} />}
           {tab === 'section' && isSuperAdmin && <SectionTab showFeedback={showFeedback} />}
-          {tab === 'course'  && isSuperAdmin && <CourseTab  showFeedback={showFeedback} onRefreshCount={fetchSummaryCounts} />}
+          {tab === 'course' && isSuperAdmin && <CourseTab showFeedback={showFeedback} onRefreshCount={fetchSummaryCounts} />}
         </div>
       </div>
     </div>
@@ -575,13 +572,12 @@ function StaffTab({ showFeedback, isSuperAdmin, onRefreshCount }) {
                       <div className="flex items-center gap-1.5">
                         <div className="w-12 bg-slate-100 h-1.5 rounded-full overflow-hidden">
                           <div
-                            className={`h-full rounded-full ${
-                              u.total_workload_percentage > 90
+                            className={`h-full rounded-full ${u.total_workload_percentage > 90
                                 ? 'bg-rose-500'
                                 : u.total_workload_percentage > 60
-                                ? 'bg-amber-500'
-                                : 'bg-emerald-500'
-                            }`}
+                                  ? 'bg-amber-500'
+                                  : 'bg-emerald-500'
+                              }`}
                             style={{ width: `${Math.min(100, u.total_workload_percentage || 0)}%` }}
                           />
                         </div>
@@ -716,6 +712,7 @@ function StaffTab({ showFeedback, isSuperAdmin, onRefreshCount }) {
                     ))
                 ) : (
                   <>
+                    <option value="HM 2-1">HM 2-1 — Super Executive Management</option>
                     <option value="HM 1-3">HM 1-3 — Executive Management</option>
                     <option value="MM 1-2">MM 1-2 — Senior Management</option>
                     <option value="JM 1-2">JM 1-2 — Technical / Academic</option>
@@ -868,11 +865,10 @@ function StaffTab({ showFeedback, isSuperAdmin, onRefreshCount }) {
             {roles.map((r) => (
               <label
                 key={r.id}
-                className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
-                  newRoleId === r.id
+                className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-all ${newRoleId === r.id
                     ? 'border-sky-500 bg-sky-50/60 ring-2 ring-sky-400/30'
                     : 'border-slate-200 hover:bg-slate-50'
-                }`}
+                  }`}
               >
                 <input
                   type="radio"
